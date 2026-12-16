@@ -2,7 +2,6 @@ name: Swap-MoE Qwen Test
 
 "on":
   workflow_dispatch:
-  push: {}
 
 permissions:
   contents: read
@@ -19,22 +18,31 @@ jobs:
 
     env:
       MODEL_REPO: lmstudio-community/Qwen3.5-35B-A3B-GGUF
-      MODEL_REV: 529ae8d
       MODEL_FILE: Qwen3.5-35B-A3B-Q4_K_M.gguf
-      MODEL_DIR: ${{ runner.temp }}/models
-      LLAMA_DIR: ${{ runner.temp }}/llama.cpp
-      SWAP_DIR: ${{ runner.temp }}/Swap-MoE
-      THREADS: 4
+      MODEL_SHA256: f25d609171b8f80950a60f38696597f74025de4070682d2fb1eeffe306ca7d5d
+      LLAMA_COMMIT: dd002b91
+      THREADS: "4"
 
     steps:
+
       # ------------------------------------------
-      # 1. Check runner resources
+      # 1. Initialize paths and check resources
       # ------------------------------------------
 
-      - name: Check runner resources
+      - name: Initialize paths and check resources
         shell: bash
         run: |
           set -euo pipefail
+
+          MODEL_DIR="$RUNNER_TEMP/models"
+          LLAMA_DIR="$RUNNER_TEMP/llama.cpp"
+          SWAP_DIR="$RUNNER_TEMP/Swap-MoE"
+
+          echo "MODEL_DIR=$MODEL_DIR" >> "$GITHUB_ENV"
+          echo "LLAMA_DIR=$LLAMA_DIR" >> "$GITHUB_ENV"
+          echo "SWAP_DIR=$SWAP_DIR" >> "$GITHUB_ENV"
+
+          mkdir -p "$MODEL_DIR"
 
           echo "========== DISK =========="
           df -h "$RUNNER_TEMP"
@@ -46,23 +54,22 @@ jobs:
           nproc
 
           AVAILABLE=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
-          RAM_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+          TOTAL_RAM=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
 
-          MIN_DISK=$((35 * 1024 * 1024 * 1024))
-          MIN_RAM=$((14 * 1024 * 1024))
+          MIN_DISK=$((30 * 1024 * 1024 * 1024))
+          MIN_RAM=$((15 * 1024 * 1024))
 
           if [ "$AVAILABLE" -lt "$MIN_DISK" ]; then
-            echo "::error::At least 35 GiB free disk space required."
+            echo "::error::At least 30 GiB free disk space required."
             exit 1
           fi
 
-          if [ "$RAM_KB" -lt "$MIN_RAM" ]; then
-            echo "::error::At least 14 GiB RAM required."
+          if [ "$TOTAL_RAM" -lt "$MIN_RAM" ]; then
+            echo "::error::At least 15 GiB RAM required."
             exit 1
           fi
 
-          mkdir -p "$MODEL_DIR"
-
+          echo "[OK] Paths initialized."
           echo "[OK] Runner resources verified."
 
       # ------------------------------------------
@@ -85,10 +92,15 @@ jobs:
             curl \
             ca-certificates
 
+          git --version
+          cmake --version
+          g++ --version
+          curl --version
+
           echo "[OK] Dependencies installed."
 
       # ------------------------------------------
-      # 3. Get Swap-MoE
+      # 3. Download Swap-MoE
       # ------------------------------------------
 
       - name: Download Swap-MoE
@@ -107,7 +119,7 @@ jobs:
           echo "[OK] Swap-MoE downloaded."
 
       # ------------------------------------------
-      # 4. Get compatible llama.cpp
+      # 4. Download compatible llama.cpp
       # ------------------------------------------
 
       - name: Download llama.cpp
@@ -121,10 +133,12 @@ jobs:
 
           cd "$LLAMA_DIR"
 
-          git checkout --detach dd002b91
+          git checkout --detach "$LLAMA_COMMIT"
 
-          echo "Commit:"
+          echo "Selected commit:"
           git rev-parse HEAD
+
+          echo "Checking patch compatibility..."
 
           git apply --check \
             "$SWAP_DIR/llama.cpp-expert-streaming.patch"
@@ -135,7 +149,7 @@ jobs:
           echo "[OK] Swap-MoE patch applied."
 
       # ------------------------------------------
-      # 5. Build llama.cpp
+      # 5. Build llama.cpp CPU
       # ------------------------------------------
 
       - name: Build llama.cpp CPU
@@ -161,23 +175,22 @@ jobs:
 
           ./build/bin/llama-cli --version
 
-          echo "[OK] llama.cpp compiled."
+          echo "[OK] llama.cpp built successfully."
 
       # ------------------------------------------
-      # 6. Download Qwen3.5
+      # 6. Download Qwen3.5 model
       # ------------------------------------------
 
-      - name: Download Qwen3.5 model
+      - name: Download Qwen3.5-35B-A3B
         shell: bash
         run: |
           set -euo pipefail
 
           MODEL_PATH="$MODEL_DIR/$MODEL_FILE"
 
-          MODEL_URL="https://huggingface.co/${MODEL_REPO}/resolve/${MODEL_REV}/${MODEL_FILE}?download=true"
+          MODEL_URL="https://huggingface.co/${MODEL_REPO}/resolve/main/${MODEL_FILE}?download=true"
 
           echo "Repository: $MODEL_REPO"
-          echo "Revision: $MODEL_REV"
           echo "File: $MODEL_FILE"
 
           curl \
@@ -193,25 +206,25 @@ jobs:
 
           test -s "$MODEL_PATH"
 
-          FILE_SIZE=$(stat -c '%s' "$MODEL_PATH")
-
-          if [ "$FILE_SIZE" -lt 20000000000 ]; then
-            echo "::error::Model download appears incomplete."
-            exit 1
-          fi
+          echo "Checking GGUF format..."
 
           MAGIC=$(head -c 4 "$MODEL_PATH")
 
           if [ "$MAGIC" != "GGUF" ]; then
-            echo "::error::Downloaded file is not a valid GGUF file."
+            echo "::error::Invalid GGUF model file."
             exit 1
           fi
 
-          echo "[OK] Model download verified."
+          echo "Checking SHA256..."
+
+          echo "$MODEL_SHA256  $MODEL_PATH" | sha256sum -c -
+
+          echo "[OK] Model downloaded and verified."
+
           ls -lh "$MODEL_PATH"
 
       # ------------------------------------------
-      # 7. Verify expert streaming
+      # 7. Verify Swap-MoE options
       # ------------------------------------------
 
       - name: Verify Swap-MoE options
@@ -251,25 +264,26 @@ jobs:
 
           MODEL_PATH="$MODEL_DIR/$MODEL_FILE"
 
-          echo "================================"
-          echo "Starting Qwen3.5 inference"
-          echo "================================"
+          echo "=================================="
+          echo "Starting Swap-MoE Qwen3.5"
+          echo "=================================="
 
           ./build/bin/llama-cli \
             -m "$MODEL_PATH" \
             --expert-streaming \
             --expert-prefetch \
+            --expert-cache-size 4096 \
             -t "$THREADS" \
             -c 2048 \
             -n 64 \
             -p "hi"
 
-          echo "================================"
-          echo "Inference completed."
-          echo "================================"
+          echo "=================================="
+          echo "Inference completed successfully."
+          echo "=================================="
 
       # ------------------------------------------
-      # 9. Final report
+      # 9. Final resource report
       # ------------------------------------------
 
       - name: Final runner report
@@ -283,7 +297,7 @@ jobs:
           free -h || true
 
           echo "========== MODEL =========="
-          ls -lh "$MODEL_DIR" || true
+          ls -lh "$RUNNER_TEMP/models" || true
 
           echo "========== LLAMA.CPP =========="
-          ls -lh "$LLAMA_DIR/build/bin/llama-cli" || true
+          ls -lh "$RUNNER_TEMP/llama.cpp/build/bin/llama-cli" || true

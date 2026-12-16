@@ -1,0 +1,277 @@
+
+name: Swap-MoE Qwen Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swap-moe-qwen-test
+  cancel-in-progress: true
+
+jobs:
+  run-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    env:
+      MODEL_REPO: lmstudio-community/Qwen3.5-35B-A3B-GGUF
+      MODEL_FILE: Qwen3.5-35B-A3B-Q4_K_M.gguf
+      MODEL_DIR: ${{ runner.temp }}/models
+      LLAMA_DIR: ${{ runner.temp }}/llama.cpp
+      SWAP_DIR: ${{ runner.temp }}/Swap-MoE
+
+    steps:
+      # ------------------------------------------
+      # 1. Free disk space
+      # ------------------------------------------
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          df -h /
+
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/local/share/chromium
+
+          df -h /
+
+      # ------------------------------------------
+      # 2. Check disk and memory
+      # ------------------------------------------
+
+      - name: Check runner resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Disk:"
+          df -h "$RUNNER_TEMP"
+
+          echo "Memory:"
+          free -h
+
+          AVAILABLE=$(df -BG --output=avail "$RUNNER_TEMP" \
+            | tail -1 | tr -dc '0-9')
+
+          echo "Available disk: ${AVAILABLE} GB"
+
+          if [ "$AVAILABLE" -lt 30 ]; then
+            echo "::error::At least 30 GB free disk space is required."
+            exit 1
+          fi
+
+      # ------------------------------------------
+      # 3. Install dependencies
+      # ------------------------------------------
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            git \
+            cmake \
+            build-essential \
+            libcurl4-openssl-dev \
+            libgomp1 \
+            curl \
+            ca-certificates
+
+          git --version
+          cmake --version
+          g++ --version
+          curl --version
+
+      # ------------------------------------------
+      # 4. Download Swap-MoE
+      # ------------------------------------------
+
+      - name: Get Swap-MoE
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone --depth 1 \
+            https://github.com/ek15072809/Swap-MoE.git \
+            "$SWAP_DIR"
+
+          test -f "$SWAP_DIR/llama.cpp-expert-streaming.patch"
+
+          echo "Swap-MoE downloaded successfully."
+
+      # ------------------------------------------
+      # 5. Get compatible llama.cpp
+      # ------------------------------------------
+
+      - name: Get compatible llama.cpp
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone \
+            https://github.com/ggml-org/llama.cpp.git \
+            "$LLAMA_DIR"
+
+          cd "$LLAMA_DIR"
+
+          git checkout dd002b91
+
+          echo "llama.cpp commit:"
+          git rev-parse HEAD
+
+          echo "Checking Swap-MoE patch..."
+
+          git apply --check \
+            "$SWAP_DIR/llama.cpp-expert-streaming.patch"
+
+          git apply \
+            "$SWAP_DIR/llama.cpp-expert-streaming.patch"
+
+          echo "Patch applied successfully."
+
+      # ------------------------------------------
+      # 6. Build llama.cpp CPU
+      # ------------------------------------------
+
+      - name: Build llama.cpp CPU
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$LLAMA_DIR"
+
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=ON \
+            -DGGML_OPENMP=ON \
+            -DGGML_CUDA=OFF \
+            -DGGML_VULKAN=OFF
+
+          cmake --build build \
+            --config Release \
+            --target llama-cli \
+            -j2
+
+          test -x build/bin/llama-cli
+
+          echo "Build completed successfully."
+
+          ./build/bin/llama-cli --version
+
+      # ------------------------------------------
+      # 7. Download Qwen3.5 model
+      # ------------------------------------------
+
+      - name: Download Qwen3.5-35B-A3B
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$MODEL_DIR"
+
+          MODEL_PATH="$MODEL_DIR/$MODEL_FILE"
+
+          echo "Downloading model..."
+          echo "Repository: $MODEL_REPO"
+          echo "File: $MODEL_FILE"
+
+          curl \
+            --fail \
+            --location \
+            --retry 5 \
+            --retry-all-errors \
+            --retry-delay 5 \
+            --connect-timeout 30 \
+            --progress-bar \
+            "https://huggingface.co/${MODEL_REPO}/resolve/main/${MODEL_FILE}?download=true" \
+            -o "$MODEL_PATH"
+
+          test -s "$MODEL_PATH"
+
+          echo "Verifying SHA256..."
+
+          echo "f25d609171b8f80950a60f38696597f74025de4070682d2fb1eeffe306ca7d5d  $MODEL_PATH" \
+            | sha256sum -c -
+
+          echo "Model downloaded and verified."
+
+          ls -lh "$MODEL_DIR"
+
+      # ------------------------------------------
+      # 8. Verify expert streaming flags
+      # ------------------------------------------
+
+      - name: Verify Swap-MoE options
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$LLAMA_DIR"
+
+          ./build/bin/llama-cli --help > "$RUNNER_TEMP/llama-help.txt" 2>&1
+
+          grep -q -- "--expert-streaming" \
+            "$RUNNER_TEMP/llama-help.txt"
+
+          grep -q -- "--expert-prefetch" \
+            "$RUNNER_TEMP/llama-help.txt"
+
+          grep -q -- "--expert-cache-size" \
+            "$RUNNER_TEMP/llama-help.txt"
+
+          echo "All required Swap-MoE options are available."
+
+      # ------------------------------------------
+      # 9. Run Qwen3.5 inference
+      # ------------------------------------------
+
+      - name: Run model - prompt hi
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$LLAMA_DIR"
+
+          MODEL_PATH="$MODEL_DIR/$MODEL_FILE"
+
+          echo "Starting Qwen3.5 inference..."
+
+          ./build/bin/llama-cli \
+            -m "$MODEL_PATH" \
+            --expert-streaming \
+            --expert-prefetch \
+            --expert-cache-size 4096 \
+            -t 4 \
+            -c 2048 \
+            -n 64 \
+            -p "hi"
+
+          echo "Model inference completed successfully."
+
+      # ------------------------------------------
+      # 10. Final resource report
+      # ------------------------------------------
+
+      - name: Final runner report
+        if: always()
+        shell: bash
+        run: |
+          echo "========== DISK =========="
+          df -h /
+
+          echo "========== MEMORY =========="
+          free -h
+
+          echo "========== MODEL =========="
+          ls -lh "$MODEL_DIR" || true

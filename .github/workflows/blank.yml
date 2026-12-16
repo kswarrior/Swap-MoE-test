@@ -13,7 +13,7 @@ concurrency:
 jobs:
   run-model:
     name: Build and Run Qwen3.5
-    runs-on: [self-hosted, linux, x64, swap-moe]
+    runs-on: ubuntu-latest
     timeout-minutes: 360
 
     env:

@@ -1,4 +1,5 @@
-name: Swap-MoE Qwen Test
+
+name: Inkling 2 Mini Test
 
 "on":
   workflow_dispatch:
@@ -7,20 +8,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: swap-moe-qwen-test
+  group: inkling-2-mini-test
   cancel-in-progress: true
 
 jobs:
   run-model:
-    name: Build and Run Qwen3.5
+    name: Build and Run Inkling 2 Mini
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
     env:
-      MODEL_REPO: lmstudio-community/Qwen3.5-35B-A3B-GGUF
-      MODEL_FILE: Qwen3.5-35B-A3B-Q4_K_M.gguf
-      MODEL_SHA256: f25d609171b8f80950a60f38696597f74025de4070682d2fb1eeffe306ca7d5d
-      LLAMA_COMMIT: dd002b91
+      MODEL_REPO: ggml-org/Inkling-2-Mini-GGUF
+      MODEL_FILE: Inkling-2-Mini-IQ4_NL.gguf
+      MODEL_SHA256: cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4
+      LLAMA_COMMIT: "29b52d3"
       THREADS: "4"
 
     steps:
@@ -36,11 +37,9 @@ jobs:
 
           MODEL_DIR="$RUNNER_TEMP/models"
           LLAMA_DIR="$RUNNER_TEMP/llama.cpp"
-          SWAP_DIR="$RUNNER_TEMP/Swap-MoE"
 
           echo "MODEL_DIR=$MODEL_DIR" >> "$GITHUB_ENV"
           echo "LLAMA_DIR=$LLAMA_DIR" >> "$GITHUB_ENV"
-          echo "SWAP_DIR=$SWAP_DIR" >> "$GITHUB_ENV"
 
           mkdir -p "$MODEL_DIR"
 
@@ -53,24 +52,29 @@ jobs:
           echo "========== CPU =========="
           nproc
 
-          AVAILABLE=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
-          TOTAL_RAM=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+          AVAILABLE=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1 | tr -d '[:space:]')
+          TOTAL_RAM=$(awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo)
 
           MIN_DISK=$((30 * 1024 * 1024 * 1024))
-          MIN_RAM=$((15 * 1024 * 1024))
+          MIN_RAM=$((24 * 1024 * 1024 * 1024))
+          RECOMMENDED_RAM=$((32 * 1024 * 1024 * 1024))
 
           if [ "$AVAILABLE" -lt "$MIN_DISK" ]; then
-            echo "::error::At least 30 GiB free disk space required."
+            echo "::error::At least 30 GiB free disk required."
             exit 1
           fi
 
           if [ "$TOTAL_RAM" -lt "$MIN_RAM" ]; then
-            echo "::error::At least 15 GiB RAM required."
+            echo "::error::At least 24 GiB RAM required for this experimental CPU run."
             exit 1
           fi
 
+          if [ "$TOTAL_RAM" -lt "$RECOMMENDED_RAM" ]; then
+            echo "::warning::32 GB or more RAM is recommended by the model publisher."
+          fi
+
           echo "[OK] Paths initialized."
-          echo "[OK] Runner resources verified."
+          echo "[OK] Resources checked."
 
       # ------------------------------------------
       # 2. Install dependencies
@@ -100,26 +104,7 @@ jobs:
           echo "[OK] Dependencies installed."
 
       # ------------------------------------------
-      # 3. Download Swap-MoE
-      # ------------------------------------------
-
-      - name: Download Swap-MoE
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          git clone --depth 1 \
-            https://github.com/ek15072809/Swap-MoE.git \
-            "$SWAP_DIR"
-
-          PATCH="$SWAP_DIR/llama.cpp-expert-streaming.patch"
-
-          test -s "$PATCH"
-
-          echo "[OK] Swap-MoE downloaded."
-
-      # ------------------------------------------
-      # 4. Download compatible llama.cpp
+      # 3. Download compatible llama.cpp
       # ------------------------------------------
 
       - name: Download llama.cpp
@@ -127,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          git clone \
+          git clone --filter=blob:none \
             https://github.com/ggml-org/llama.cpp.git \
             "$LLAMA_DIR"
 
@@ -135,21 +120,13 @@ jobs:
 
           git checkout --detach "$LLAMA_COMMIT"
 
-          echo "Selected commit:"
+          echo "Selected llama.cpp commit:"
           git rev-parse HEAD
 
-          echo "Checking patch compatibility..."
-
-          git apply --check \
-            "$SWAP_DIR/llama.cpp-expert-streaming.patch"
-
-          git apply \
-            "$SWAP_DIR/llama.cpp-expert-streaming.patch"
-
-          echo "[OK] Swap-MoE patch applied."
+          echo "[OK] Inkling-compatible llama.cpp selected."
 
       # ------------------------------------------
-      # 5. Build llama.cpp CPU
+      # 4. Build llama.cpp CPU
       # ------------------------------------------
 
       - name: Build llama.cpp CPU
@@ -178,10 +155,10 @@ jobs:
           echo "[OK] llama.cpp built successfully."
 
       # ------------------------------------------
-      # 6. Download Qwen3.5 model
+      # 5. Download Inkling 2 Mini
       # ------------------------------------------
 
-      - name: Download Qwen3.5-35B-A3B
+      - name: Download Inkling 2 Mini
         shell: bash
         run: |
           set -euo pipefail
@@ -196,7 +173,7 @@ jobs:
           curl \
             --fail \
             --location \
-            --retry 5 \
+            --retry 10 \
             --retry-all-errors \
             --retry-delay 5 \
             --connect-timeout 30 \
@@ -211,7 +188,7 @@ jobs:
           MAGIC=$(head -c 4 "$MODEL_PATH")
 
           if [ "$MAGIC" != "GGUF" ]; then
-            echo "::error::Invalid GGUF model file."
+            echo "::error::Invalid GGUF model."
             exit 1
           fi
 
@@ -224,10 +201,10 @@ jobs:
           ls -lh "$MODEL_PATH"
 
       # ------------------------------------------
-      # 7. Verify Swap-MoE options
+      # 6. Verify timing support
       # ------------------------------------------
 
-      - name: Verify Swap-MoE options
+      - name: Verify llama.cpp options
         shell: bash
         run: |
           set -euo pipefail
@@ -238,9 +215,8 @@ jobs:
             > "$RUNNER_TEMP/llama-help.txt" 2>&1
 
           for OPTION in \
-            --expert-streaming \
-            --expert-prefetch \
-            --expert-cache-size
+            --show-timings \
+            --single-turn
           do
             if ! grep -Fq -- "$OPTION" \
               "$RUNNER_TEMP/llama-help.txt"; then
@@ -252,10 +228,10 @@ jobs:
           done
 
       # ------------------------------------------
-      # 8. Run Qwen3.5 inference
+      # 7. Run Inkling 2 Mini inference
       # ------------------------------------------
 
-      - name: Run Qwen3.5 - prompt hi
+      - name: Run Inkling 2 Mini - Coding Test
         shell: bash
         run: |
           set -euo pipefail
@@ -263,27 +239,96 @@ jobs:
           cd "$LLAMA_DIR"
 
           MODEL_PATH="$MODEL_DIR/$MODEL_FILE"
+          LOG_FILE="$RUNNER_TEMP/inference.log"
+
+          PROMPT="Write a Python function that checks whether a string is a palindrome. Include type hints and two test examples."
 
           echo "=================================="
-          echo "Starting Swap-MoE Qwen3.5"
+          echo "Starting Inkling 2 Mini"
           echo "=================================="
+
+          echo "Threads: $THREADS"
+          echo "Context: 2048"
+          echo "Maximum generated tokens: 128"
+
+          set +e
 
           ./build/bin/llama-cli \
             -m "$MODEL_PATH" \
-            --expert-streaming \
-            --expert-prefetch \
-            --expert-cache-size 4096 \
             -t "$THREADS" \
             -c 2048 \
-            -n 64 \
-            -p "hi"
+            -n 128 \
+            --temp 0.2 \
+            --single-turn \
+            --show-timings \
+            --no-display-prompt \
+            -p "$PROMPT" \
+            2>&1 | tee "$LOG_FILE"
 
+          INFERENCE_STATUS=${PIPESTATUS[0]}
+
+          set -e
+
+          # --------------------------------------
+          # Extract tokens per second
+          # --------------------------------------
+
+          echo
           echo "=================================="
-          echo "Inference completed successfully."
+          echo "PERFORMANCE RESULTS"
           echo "=================================="
+
+          python3 - "$LOG_FILE" <<'PY'
+          import re
+          import sys
+
+          log_file = sys.argv[1]
+
+          with open(log_file, "r", encoding="utf-8", errors="replace") as f:
+              lines = f.readlines()
+
+          prompt_tps = None
+          generation_tps = None
+
+          for line in lines:
+              match = re.search(
+                  r"([0-9]+(?:\.[0-9]+)?)\s+tokens per second",
+                  line
+              )
+
+              if not match:
+                  continue
+
+              speed = match.group(1)
+
+              if "prompt eval time =" in line:
+                  prompt_tps = speed
+
+              elif "eval time =" in line:
+                  generation_tps = speed
+
+          if prompt_tps:
+              print(f"[RESULT] Prompt processing: {prompt_tps} tokens/sec")
+          else:
+              print("[INFO] Prompt processing speed unavailable.")
+
+          if generation_tps:
+              print(f"[RESULT] Generation speed: {generation_tps} tokens/sec")
+          else:
+              print("[WARNING] Generation speed was not found in the log.")
+
+          print("==================================")
+          PY
+
+          if [ "$INFERENCE_STATUS" -ne 0 ]; then
+            echo "::error::Inference failed."
+            exit "$INFERENCE_STATUS"
+          fi
+
+          echo "[OK] Inference completed successfully."
 
       # ------------------------------------------
-      # 9. Final resource report
+      # 8. Final runner report
       # ------------------------------------------
 
       - name: Final runner report
@@ -301,3 +346,8 @@ jobs:
 
           echo "========== LLAMA.CPP =========="
           ls -lh "$RUNNER_TEMP/llama.cpp/build/bin/llama-cli" || true
+
+          echo "========== INFERENCE LOG =========="
+          if [ -f "$RUNNER_TEMP/inference.log" ]; then
+            tail -30 "$RUNNER_TEMP/inference.log"
+          fi
